@@ -10,6 +10,7 @@ import notifyRoutes from "./routes/notify.js";
 import { startEmailScheduler } from "./emailScheduler.js";
 import { fileURLToPath } from "url";
 import { dirname } from "path";
+import "./periodJob.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);

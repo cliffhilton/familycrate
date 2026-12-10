@@ -762,6 +762,7 @@ function RewardModal({ reward, onSave, onDelete, onClose }) {
   const [title,setTitle]=useState(reward?.title??"");
   const [pts,setPts]=useState(String(reward?.points??10));
   const [imageUrl,setImageUrl]=useState(reward?.imageUrl??"");
+  const [limit,setLimit]=useState(reward?.useLimit?String(reward.useLimit):"");
   const [uploading,setUploading]=useState(false);
   const [uploadErr,setUploadErr]=useState("");
   const fileRef=useRef(null);
@@ -781,11 +782,12 @@ function RewardModal({ reward, onSave, onDelete, onClose }) {
     setUploading(false);
   };
 
-  const save=()=>{if(!title.trim())return;onSave({title:title.trim(),points:Math.max(1,parseInt(pts)||1),icon:"gift",imageUrl:imageUrl||null});};
+  const save=()=>{if(!title.trim())return;onSave({title:title.trim(),points:Math.max(1,parseInt(pts)||1),icon:"gift",imageUrl:imageUrl||null,useLimit:(parseInt(limit)>0?parseInt(limit):null)});};
 
   return (<ModalWrap onClose={onClose}><div className="modal"><div className="mhandle"/><div className="mtitle">{reward?"Edit reward":"Add reward"}</div>
     <div className="mrow"><div className="mlbl">Title</div><input className="min" value={title} onChange={e=>setTitle(e.target.value)} autoFocus/></div>
     <div className="mrow"><div className="mlbl">Points cost</div><input className="min" type="number" min="1" value={pts} onChange={e=>setPts(e.target.value)} style={{width:90}}/></div>
+    <div className="mrow"><div className="mlbl">Limit per period</div><div style={{display:"flex",alignItems:"center",gap:8}}><input className="min" type="number" min="1" placeholder="No limit" value={limit} onChange={e=>setLimit(e.target.value)} style={{width:90}}/><span style={{fontSize:11,color:"var(--muted)"}}>per person, per reward period</span></div></div>
     <div className="mrow"><div className="mlbl">Image</div>
       <div style={{display:"flex",flexDirection:"column",gap:8,width:"100%"}}>
         {imageUrl&&<div style={{position:"relative",borderRadius:10,overflow:"hidden",height:100}}>
@@ -806,16 +808,23 @@ function RewardModal({ reward, onSave, onDelete, onClose }) {
   </div></ModalWrap>);
 }
 
-function RedeemModal({ reward, members, earnedInPeriod, spentPoints, redeemReqs, rewards, onSubmit, onClose }) {
+function RedeemModal({ reward, members, earnedInPeriod, spentPoints, redeemReqs, rewards, usesInPeriod, rewardLimit, onSubmit, onClose }) {
   const [who,setWho]=useState(null);
-  const pendingPts=mid=>(redeemReqs||[]).filter(r=>r.memberId===mid&&r.status==="pending").reduce((sum,r)=>{const rw=(rewards||[]).find(x=>x.id===r.rewardId);return sum+(rw?.points||0);},0);
-  const avail=who?earnedInPeriod(who)-(spentPoints[who]||0)-pendingPts(who):0;
+  const pendingPts=mid=>(redeemReqs||[]).filter(r=>r.memberId===mid&&r.status==="pending").reduce((sum,r)=>{const rw=(rewards||[]).find(x=>x.id===r.rewardId);return sum+(r.pts||rw?.points||0);},0);
+  const availOf=mid=>earnedInPeriod(mid)-(spentPoints[mid]||0)-pendingPts(mid);
+  const lim=rewardLimit?rewardLimit(reward):null;
+  const usedOf=mid=>usesInPeriod?usesInPeriod(mid,reward.id):0;
+  const limitHit=mid=>!!lim&&usedOf(mid)>=lim;
+  const avail=who?availOf(who):0;
   const canAfford=who?avail>=reward.points:false;
+  const blocked=who?limitHit(who):false;
+  const ok=!!who&&canAfford&&!blocked;
   return (<ModalWrap onClose={onClose}><div className="modal"><div className="mhandle"/><div className="mtitle">Redeem: {reward.title}</div>
-    <div style={{fontSize:13,color:"var(--muted)"}}>Costs {reward.points} pts. Who is redeeming?</div>
-    <div className="ag">{members.map(m=>{ const a=earnedInPeriod(m.id)-(spentPoints[m.id]||0)-pendingPts(m.id); return (<button key={m.id} className={`ac ${who===m.id?"on":""}`} onClick={()=>setWho(m.id)}><Avatar member={m} size={13}/>{m.name} <span style={{fontSize:10,opacity:.7}}>({a}pt)</span></button>); })}</div>
-    {who&&!canAfford&&<div style={{fontSize:12,color:"#CC3A3A"}}>Not enough points — needs {reward.points}, has {avail}</div>}
-    <div className="mact"><button className="mbtn-ghost" onClick={onClose}>Cancel</button><button className="mbtn-pri" disabled={!who||!canAfford} onClick={()=>who&&canAfford&&onSubmit(who)} style={{opacity:(who&&canAfford)?1:.5}}>Request</button></div>
+    <div style={{fontSize:13,color:"var(--muted)"}}>Costs {reward.points} pts{lim?` · limit ${lim} per person each period`:""}. Who is redeeming?</div>
+    <div className="ag">{members.map(m=>{ const a=availOf(m.id); const hit=limitHit(m.id); return (<button key={m.id} className={`ac ${who===m.id?"on":""}`} onClick={()=>setWho(m.id)} style={hit?{opacity:.5}:undefined}><Avatar member={m} size={13}/>{m.name} <span style={{fontSize:10,opacity:.7}}>({a}pt{hit?" · limit reached":""})</span></button>); })}</div>
+    {who&&blocked&&<div style={{fontSize:12,color:"#CC3A3A"}}>Limit reached — used {usedOf(who)} of {lim} this period</div>}
+    {who&&!blocked&&!canAfford&&<div style={{fontSize:12,color:"#CC3A3A"}}>Not enough points — needs {reward.points}, has {avail}</div>}
+    <div className="mact"><button className="mbtn-ghost" onClick={onClose}>Cancel</button><button className="mbtn-pri" disabled={!ok} onClick={()=>ok&&onSubmit(who)} style={{opacity:ok?1:.5}}>Request</button></div>
   </div></ModalWrap>);
 }
 
@@ -1123,11 +1132,12 @@ function FamilyCrate({ apiData, onLogout }) {
   const setCategories  = v=>{const n=typeof v==="function"?v(categories):v; save("fc_cats",n); setCatsR(n); apiUpdateSettings({categories:n}).catch(console.error);};
   const setEventCategories = v=>{const n=typeof v==="function"?v(eventCategories):v; save("fc_ev_cats",n); setEvCatsR(n); apiUpdateSettings({event_categories:n}).catch(console.error);};
   const setPeriodStart = v=>{const n=typeof v==="function"?v(periodStart):v;save("fc_ps",n);       setPSR(n);};
-  const setPeriodDays  = v=>{const n=typeof v==="function"?v(periodDays):v; save("fc_pd",n);       setPDR(n);};
+  const setPeriodDays  = v=>{const n=typeof v==="function"?v(periodDays):v; save("fc_pd",n);       setPDR(n); apiUpdateSettings({period_days:n}).catch(console.error);};
 
   const [view,setView_]          = useState("home");
   const [showGuidePopup,setShowGuidePopup] = useState(false);
   const refreshDataRef = useRef(null);
+  const periodStartRef = useRef(periodStart); periodStartRef.current = periodStart;
   const isRealtimeRef = useRef(false);
   const refreshData=(fromRealtime=false)=>apiGetFamily().then(data=>{
     if(data.members) setMR(data.members);
@@ -1137,10 +1147,12 @@ function FamilyCrate({ apiData, onLogout }) {
     if(data.doneLog) setDLR(data.doneLog);
     if(data.redeemReqs) setRRR(prev=>{
       const dbIds=new Set(data.redeemReqs.map(r=>r.id));
-      const localOnly=prev.filter(r=>!dbIds.has(r.id));
+      const localOnly=prev.filter(r=>!dbIds.has(r.id)&&!/^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(String(r.id)));
       return [...data.redeemReqs,...localOnly];
     });
-    if(data.spentPoints) setSPR(prev=>({...prev,...data.spentPoints}));
+    if(data.periodStart && String(data.periodStart).slice(0,10)!==String(periodStartRef.current).slice(0,10)){ setPSR(String(data.periodStart).slice(0,10)); setSPR(data.spentPoints||{}); }
+    else if(data.spentPoints) setSPR(prev=>({...prev,...data.spentPoints}));
+    if(data.periodDays) setPDR(data.periodDays);
     if(data.categories?.length) setCatsR(data.categories);
     if(data.eventCategories?.length) setEvCatsR(data.eventCategories);
     if(data.rate) setRateR(data.rate);
@@ -1305,8 +1317,8 @@ function FamilyCrate({ apiData, onLogout }) {
       })
       // rewards
       .on("postgres_changes",{event:"*",schema:"public",table:"rewards",filter:`family_id=eq.${familyId}`},(payload)=>{
-        if(payload.eventType==="INSERT") setRwR(prev=>{if(prev.find(r=>r.id===payload.new.id))return prev;return [...prev,payload.new];});
-        else if(payload.eventType==="UPDATE") setRwR(prev=>prev.map(r=>r.id===payload.new.id?{...r,...payload.new}:r));
+        if(payload.eventType==="INSERT") setRwR(prev=>{if(prev.find(r=>r.id===payload.new.id))return prev;return [...prev,{...payload.new,useLimit:payload.new.use_limit??null,imageUrl:payload.new.image_url||null}];});
+        else if(payload.eventType==="UPDATE") setRwR(prev=>prev.map(r=>r.id===payload.new.id?{...r,...payload.new,useLimit:payload.new.use_limit??null,imageUrl:payload.new.image_url||null}:r));
         else if(payload.eventType==="DELETE") setRwR(prev=>prev.filter(r=>r.id!==payload.old.id));
       })
       .subscribe((status)=>{
@@ -1355,7 +1367,22 @@ function FamilyCrate({ apiData, onLogout }) {
     }); return total;
   },[doneLog,items,periodStart]);
 
-  const netPoints=mid=>earnedInPeriod(mid)-(spentPoints[mid]||0);
+  const pendingPtsFor=mid=>redeemReqs.filter(r=>r.memberId===mid&&r.status==="pending").reduce((s,r)=>s+(r.pts||rewards.find(x=>x.id===r.rewardId)?.points||0),0);
+  const netPoints=mid=>earnedInPeriod(mid)-(spentPoints[mid]||0)-pendingPtsFor(mid);
+  const rewardLimit=rw=>{const n=parseInt(rw?.useLimit);return n>0?n:null;};
+  const usesInPeriod=(mid,rid)=>redeemReqs.filter(r=>r.memberId===mid&&r.rewardId===rid&&(r.status==="pending"||r.status==="approved")&&(!r.created_at||String(r.created_at).slice(0,10)>=periodStart)).length;
+  const [lbOpen,setLbOpen]=useState(null);
+  const choresDoneBy=mid=>{
+    const out=[];
+    Object.entries(doneLog).forEach(([k,done])=>{
+      if(!done) return; const parts=k.split("__"); if(parts.length<3) return;
+      const[idStr,midStr,ds]=parts; if(String(mid)!==midStr||ds<periodStart||ds>TODAY) return;
+      const item=items.find(i=>String(i.id)===idStr); if(!item||item.category==="groceries") return;
+      if(!(item.points>0||item.category==="chores")) return;
+      out.push({key:k,ds,text:item.text,points:item.points||0});
+    });
+    return out.sort((a,b)=>a.ds<b.ds?1:a.ds>b.ds?-1:0);
+  };
   const dFmt=n=>n%1===0?`$${n}`:`$${n.toFixed(2)}`;
 
   const visibleMembers=useMemo(()=>{const noHidden=members.filter(m=>!hiddenFromCal.has(m.id));return filterMids.size===0?noHidden:noHidden.filter(m=>filterMids.has(m.id));},[members,filterMids,hiddenFromCal]);
@@ -1445,10 +1472,25 @@ function FamilyCrate({ apiData, onLogout }) {
   };
   const submitRedeem=async(rId,mId)=>{
     const r=rewards.find(x=>x.id===rId); if(!r) return;
+    if(netPoints(mId)<r.points){ alert("Not enough points for that reward."); return; }
+    const lim=rewardLimit(r);
+    if(lim&&usesInPeriod(mId,rId)>=lim){ alert(`Limit reached: ${lim} per person each reward period.`); return; }
+    const entry={rewardId:rId,memberId:mId,status:"pending",pts:r.points,ts:Date.now()};
+    const addReq=row=>setRedeemReqs(p=>p.some(x=>x.id===row.id)?p:[...p,row]);
     try {
       const res=await apiRedeem({rewardId:rId,memberId:mId});
-      setRedeemReqs(p=>[...p,{id:res.id||uid(),rewardId:rId,memberId:mId,status:"pending",pts:r.points,ts:Date.now()}]);
-    } catch { setRedeemReqs(p=>[...p,{id:uid(),rewardId:rId,memberId:mId,status:"pending",pts:r.points,ts:Date.now()}]); }
+      addReq({id:res.id||uid(),...entry,...(res.created_at?{created_at:res.created_at}:{})});
+    } catch(e) {
+      const msg=String((e&&e.message)||"");
+      if(/NOT_ENOUGH_POINTS|LIMIT_REACHED/.test(msg)){
+        let t="That reward can't be requested right now.";
+        try{t=JSON.parse(msg).error||t;}catch{}
+        alert(t);
+        if(refreshDataRef.current) refreshDataRef.current();
+        return;
+      }
+      addReq({id:uid(),...entry});
+    }
   };
   const doApprove=id=>{
     setRedeemReqs(p=>p.map(r=>{
@@ -1567,7 +1609,7 @@ function FamilyCrate({ apiData, onLogout }) {
   };
 
   const upcomingEvs=useMemo(()=>{const res=[];for(let i=0;i<21;i++){const ds=addDays(TODAY,i);eventsOnDate(ds).forEach(ev=>res.push({...ev,_date:ds}));}return res.slice(0,12);},[eventsOnDate]);
-  const lbData=useMemo(()=>[...members].map(m=>({...m,pts:netPoints(m.id)})).sort((a,b)=>b.pts-a.pts),[members,doneLog,spentPoints]);
+  const lbData=useMemo(()=>[...members].map(m=>({...m,pts:netPoints(m.id)})).sort((a,b)=>b.pts-a.pts),[members,doneLog,spentPoints,redeemReqs,rewards,items,periodStart]);
   const maxPts=Math.max(...lbData.map(m=>m.pts),1);
   const pendingReqs=redeemReqs.filter(r=>r.status==="pending");
   const listItems=items.filter(it=>{if(it.category!==listTab)return false;if(listFmid!==null&&!it.assignedTo.includes(listFmid)&&it.assignedTo.length>0)return false;return true;});
@@ -1832,11 +1874,13 @@ function FamilyCrate({ apiData, onLogout }) {
                   <span style={{fontSize:17,fontWeight:700,color:"var(--gold)"}}>{dFmt(rate)}</span>
                 </div>
                 {lbData.map((m,i)=>(
-                  <div key={m.id} className="lbc">
+                  <div key={m.id}>
+                  <div className="lbc" onClick={()=>setLbOpen(lbOpen===m.id?null:m.id)} style={{cursor:"pointer",...(lbOpen===m.id?{marginBottom:0,borderBottomLeftRadius:0,borderBottomRightRadius:0}:{})}}>
                     <div className={`lbc-rank${i===0?" r1":i===1?" r2":i===2?" r3":""}`}>{i+1}</div>
                     <Avatar member={m} size={30}/>
                     <div className="lbc-info">
                       <div className="lbc-name">{m.name}</div>
+                      <div style={{fontSize:11,color:"var(--muted)",marginTop:2}}>{(()=>{const n=choresDoneBy(m.id).length;return `${n} chore${n===1?"":"s"} done · ${lbOpen===m.id?"hide":"tap to see"}`;})()}</div>
                       <div className="lbc-bar"><div className="lbc-fill" style={{width:`${(Math.max(m.pts,0)/maxPts)*100}%`,background:m.color}}/></div>
                       {(()=>{const approvedForMember=redeemReqs.filter(r=>r.memberId===m.id&&r.status==="approved"&&(!r.created_at||r.created_at.slice(0,10)>=periodStart));return approvedForMember.length>0&&(
                         <div className="lbc-rewards">
@@ -1849,7 +1893,20 @@ function FamilyCrate({ apiData, onLogout }) {
                         </div>
                       );})()}
                     </div>
-                    <div className="lbc-right"><div className="lbc-dollar">{dFmt(Math.max(m.pts,0)*rate)}</div><div className="lbc-pts">{m.pts} pts</div>{(spentPoints[m.id]||0)>0&&<div className="lbc-spent">spent: {spentPoints[m.id]}pt</div>}</div>
+                    <div className="lbc-right"><div className="lbc-dollar">{dFmt(Math.max(m.pts,0)*rate)}</div><div className="lbc-pts">{m.pts} pts</div>{(spentPoints[m.id]||0)>0&&<div className="lbc-spent">spent: {spentPoints[m.id]}pt</div>}{pendingPtsFor(m.id)>0&&<div className="lbc-spent">pending: {pendingPtsFor(m.id)}pt</div>}</div>
+                  </div>
+                  {lbOpen===m.id&&(()=>{
+                    const done=choresDoneBy(m.id),byDay={};
+                    done.forEach(d=>{(byDay[d.ds]=byDay[d.ds]||[]).push(d);});
+                    const days=Object.keys(byDay).sort().reverse();
+                    return (<div style={{background:"var(--surf)",border:"1.5px solid var(--bdr)",borderTop:"none",borderRadius:"0 0 11px 11px",padding:"4px 13px 10px",marginBottom:7}}>
+                      {days.length===0&&<div style={{fontSize:12,color:"var(--muted)",padding:"8px 0"}}>No chores completed yet this period.</div>}
+                      {days.map(ds=>(<div key={ds} style={{marginTop:8}}>
+                        <div style={{fontSize:10,fontWeight:600,color:"var(--muted)",textTransform:"uppercase",letterSpacing:".05em"}}>{ds===TODAY?"Today":isoToDisplay(ds)}</div>
+                        {byDay[ds].map(d=>(<div key={d.key} style={{display:"flex",justifyContent:"space-between",gap:10,fontSize:13,padding:"3px 0"}}><span>{d.text}</span><span style={{color:m.color,fontWeight:600,flexShrink:0}}>+{d.points}</span></div>))}
+                      </div>))}
+                    </div>);
+                  })()}
                   </div>
                 ))}
 
@@ -1873,6 +1930,7 @@ function FamilyCrate({ apiData, onLogout }) {
                         <div className={r.imageUrl?"reward-title-img":"reward-title"}>{r.title}</div>
                       </div>
                       <div className="reward-pts">{r.points} pts · {dFmt(r.points*rate)}</div>
+                      {rewardLimit(r)&&<div className="reward-pts" style={{fontSize:10,opacity:.85}}>Limit {rewardLimit(r)} per person / period</div>}
                     </div>
                   ))}
                   <div className="reward-card" style={{border:"1.5px dashed var(--bdr)",background:"none",cursor:"pointer"}} onClick={()=>setRwModal({reward:null})}>
@@ -2021,7 +2079,7 @@ function FamilyCrate({ apiData, onLogout }) {
             <div className="set-sec">
               <div className="set-sec-title">Reward Period</div>
               <div className="set-row">
-                <div><div className="set-row-lbl">Period length</div><div className="set-row-sub">Started {isoToDisplay(periodStart)}</div></div>
+                <div><div className="set-row-lbl">Period length</div><div className="set-row-sub">Started {isoToDisplay(periodStart)} · resets automatically {isoToDisplay(addDays(String(periodStart).slice(0,10),periodDays))}</div></div>
                 <div style={{display:"flex",alignItems:"center",gap:6}}>
                   <input className="period-input" type="number" min="1" max="90" value={periodDays} onChange={e=>setPeriodDays(Math.max(1,Math.min(90,parseInt(e.target.value)||14)))}/>
                   <span style={{fontSize:12,color:"var(--muted)"}}>days</span>
@@ -2098,7 +2156,7 @@ function FamilyCrate({ apiData, onLogout }) {
       />}
       {mModal&&<MemberModal member={mModal.member} onSave={p=>{saveMember(mModal.member?.id,p);setMModal(null);}} onDelete={()=>{delMember(mModal.member.id);setMModal(null);}} onClose={()=>setMModal(null)}/>}
       {rwModal&&<RewardModal reward={rwModal.reward} onSave={p=>{saveReward(rwModal.reward?.id,p);setRwModal(null);}} onDelete={()=>{delReward(rwModal.reward.id);setRwModal(null);}} onClose={()=>setRwModal(null)}/>}
-      {rdModal&&<RedeemModal reward={rdModal.reward} members={members} earnedInPeriod={earnedInPeriod} spentPoints={spentPoints} redeemReqs={redeemReqs} rewards={rewards} onSubmit={mid=>{submitRedeem(rdModal.reward.id,mid);setRdModal(null);}} onClose={()=>setRdModal(null)}/>}
+      {rdModal&&<RedeemModal reward={rdModal.reward} members={members} earnedInPeriod={earnedInPeriod} spentPoints={spentPoints} redeemReqs={redeemReqs} rewards={rewards} usesInPeriod={usesInPeriod} rewardLimit={rewardLimit} onSubmit={mid=>{submitRedeem(rdModal.reward.id,mid);setRdModal(null);}} onClose={()=>setRdModal(null)}/>}
       {confirmModal&&<ConfirmModal title={confirmModal.title} message={confirmModal.message} onConfirm={confirmModal.onConfirm} onClose={()=>setConfirmModal(null)}/>}
       {calPickerOpen&&(
         <div className="ov" onMouseDown={e=>e.target===e.currentTarget&&setCalPickerOpen(false)}>

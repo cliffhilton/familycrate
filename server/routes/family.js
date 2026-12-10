@@ -34,6 +34,20 @@ async function requireSubscription(req, res, next) {
 
 const auth = [requireAuth, requireSubscription];
 
+// Supabase returns at most 1000 rows per query, so page through done_log.
+async function fetchAllDoneLog(fid, like) {
+  const rows = [], size = 1000;
+  for (let from = 0; ; from += size) {
+    let q = supabase.from("done_log").select("key, done").eq("family_id", fid).order("key").range(from, from + size - 1);
+    if (like) q = q.ilike("key", like);
+    const { data, error } = await q;
+    if (error) return { data: null, error };
+    rows.push(...data);
+    if (data.length < size) break;
+  }
+  return { data: rows, error: null };
+}
+
 // ── GET all family data ───────────────────────────────────────────────────────
 router.get("/", requireAuth, async (req, res) => {
   try {
@@ -43,11 +57,12 @@ router.get("/", requireAuth, async (req, res) => {
       supabase.from("items").select("*").eq("family_id", fid),
       supabase.from("events").select("*").eq("family_id", fid),
       supabase.from("rewards").select("*").eq("family_id", fid),
-      supabase.from("done_log").select("*").eq("family_id", fid),
+      fetchAllDoneLog(fid),
       supabase.from("redeem_requests").select("*").eq("family_id", fid).neq("status", "declined"),
       supabase.from("families").select("rate, period_start, period_days, spent_points, categories, event_categories, family_name").eq("id", fid).single(),
     ]);
 
+    for (const r of [members, items, events, rewards, doneLog, redeemReqs, settings]) { if (r.error) throw r.error; }
     res.json({
       family_name: settings.data?.family_name || "",
       members: members.data || [],
@@ -158,23 +173,70 @@ router.delete("/rewards/:id", auth, async (req, res) => {
 
 // ── Redeem requests ───────────────────────────────────────────────────────────
 router.post("/redeem", auth, async (req, res) => {
-  const { reward_id, member_id } = req.body;
-  // Look up points from rewards table
-  const { data: reward } = await supabase.from("rewards").select("points").eq("id", reward_id).single();
-  const points = reward?.points || req.body.points || 0;
-  const { data, error } = await supabase.from("redeem_requests")
-    .insert({ reward_id, member_id, points, family_id: req.familyId, status: "pending" }).select().single();
-  if (error) return res.status(500).json({ error: error.message });
-  res.json(data);
+  try {
+    const { reward_id, member_id } = req.body;
+    const fid = req.familyId;
+
+    const { data: reward } = await supabase.from("rewards").select("*").eq("id", reward_id).eq("family_id", fid).single();
+    if (!reward) return res.status(404).json({ error: "Reward not found" });
+    const { data: member } = await supabase.from("members").select("id").eq("id", member_id).eq("family_id", fid).single();
+    if (!member) return res.status(404).json({ error: "Member not found" });
+    const points = reward.points || 0;
+
+    const [famQ, itemsQ, reqsQ, doneQ] = await Promise.all([
+      supabase.from("families").select("period_start, spent_points").eq("id", fid).single(),
+      supabase.from("items").select("id, points").eq("family_id", fid),
+      supabase.from("redeem_requests").select("reward_id, status, points, created_at")
+        .eq("family_id", fid).eq("member_id", member_id).in("status", ["pending", "approved"]),
+      fetchAllDoneLog(fid, `%__${member_id}__%`),
+    ]);
+    for (const q of [famQ, itemsQ, reqsQ, doneQ]) { if (q.error) return res.status(500).json({ error: "Could not verify points, try again." }); }
+
+    const start = String(famQ.data?.period_start || "0000-00-00").slice(0, 10);
+    const spent = (famQ.data?.spent_points || {})[member_id] || 0;
+    const itemPts = new Map(itemsQ.data.map(i => [String(i.id), i.points || 0]));
+    const latest = new Date(Date.now() + 36 * 3600 * 1000).toISOString().slice(0, 10);
+
+    let earned = 0;
+    for (const row of doneQ.data) {
+      if (!row.done) continue;
+      const [iid, mid, ds] = String(row.key).split("__");
+      if (mid !== String(member_id) || !ds || ds < start || ds > latest) continue;
+      const p = itemPts.get(iid) || 0;
+      if (p > 0) earned += p;
+    }
+    const pending = reqsQ.data.filter(r => r.status === "pending").reduce((s, r) => s + (r.points || 0), 0);
+
+    // Points can never go negative
+    if (earned - spent - pending < points) {
+      return res.status(400).json({ error: "Not enough points for that reward.", code: "NOT_ENOUGH_POINTS" });
+    }
+    // Per-person limit per reward period
+    const lim = parseInt(reward.use_limit) > 0 ? parseInt(reward.use_limit) : null;
+    if (lim) {
+      const used = reqsQ.data.filter(r => r.reward_id === reward_id && String(r.created_at).slice(0, 10) >= start).length;
+      if (used >= lim) {
+        return res.status(400).json({ error: `Limit reached: ${lim} per person each reward period.`, code: "LIMIT_REACHED" });
+      }
+    }
+
+    const { data, error } = await supabase.from("redeem_requests")
+      .insert({ reward_id, member_id, points, family_id: fid, status: "pending" }).select().single();
+    if (error) return res.status(500).json({ error: error.message });
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 router.put("/redeem/:id/approve", auth, async (req, res) => {
   const { data: req_ } = await supabase.from("redeem_requests")
-    .select("*, rewards(points)").eq("id", req.params.id).single();
+    .select("*, rewards(points)").eq("id", req.params.id).eq("family_id", req.familyId).single();
   if (!req_) return res.status(404).json({ error: "Request not found" });
+  if (req_.status === "approved") return res.json({ success: true });
 
   // Update request status
-  await supabase.from("redeem_requests").update({ status: "approved" }).eq("id", req.params.id);
+  await supabase.from("redeem_requests").update({ status: "approved" }).eq("id", req.params.id).eq("family_id", req.familyId);
 
   // Deduct spent points from family settings
   const { data: family } = await supabase.from("families")
@@ -187,7 +249,7 @@ router.put("/redeem/:id/approve", auth, async (req, res) => {
 });
 
 router.put("/redeem/:id/decline", auth, async (req, res) => {
-  await supabase.from("redeem_requests").update({ status: "declined" }).eq("id", req.params.id);
+  await supabase.from("redeem_requests").update({ status: "declined" }).eq("id", req.params.id).eq("family_id", req.familyId);
   res.json({ success: true });
 });
 

@@ -107,6 +107,7 @@ function transformReward(r) {
     points:   r.points,
     icon:     r.icon || "gift",
     imageUrl: r.image_url || null,
+    useLimit: r.use_limit ?? null,
   };
 }
 
@@ -223,8 +224,8 @@ export async function apiDeleteEvent(id)         { return req("DELETE", `/api/fa
 export async function apiToggleDone(key, done)   { return req("POST",   "/api/family/done",         { key, done }); }
 
 // Rewards
-export async function apiAddReward(data)         { return req("POST",   "/api/family/rewards",      {title:data.title,points:data.points,icon:data.icon,image_url:data.imageUrl||null}); }
-export async function apiUpdateReward(id, data)  { return req("PUT",    `/api/family/rewards/${id}`, {title:data.title,points:data.points,icon:data.icon,image_url:data.imageUrl||null}); }
+export async function apiAddReward(data)         { return req("POST",   "/api/family/rewards",      {title:data.title,points:data.points,icon:data.icon,image_url:data.imageUrl||null,use_limit:data.useLimit||null}); }
+export async function apiUpdateReward(id, data)  { return req("PUT",    `/api/family/rewards/${id}`, {title:data.title,points:data.points,icon:data.icon,image_url:data.imageUrl||null,use_limit:data.useLimit||null}); }
 export async function apiDeleteReward(id)        { return req("DELETE", `/api/family/rewards/${id}`); }
 
 // Redemptions
